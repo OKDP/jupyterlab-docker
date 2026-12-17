@@ -23,7 +23,7 @@ runs:
 
   - name: Set PYTHONPATH
     run: |
-      echo "PYTHONPATH=${{ github.workspace }}/.build/python/src:${{ github.workspace }}/docker-stacks:${PYTHONPATH:-}" >> $GITHUB_ENV
+      echo "PYTHONPATH=$GITHUB_WORKSPACE/.build/python/src:$GITHUB_WORKSPACE/docker-stacks:${PYTHONPATH:-}" >> "$GITHUB_ENV"
     shell: bash
 
   - name: Install okdp extension package 📦

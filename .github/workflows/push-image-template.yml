@@ -27,7 +27,7 @@ on:
         description: Whether to push to the registry
         required: false
         type: string
-        default: false
+        default: "false"
       ci_registry:
         description: The registry used to push ci images
         required: false
@@ -52,9 +52,20 @@ on:
         required: true
         type: string
       platform_arm64:
-        description: Target image platform for AMD64 architecture
+        description: Target image platform for ARM64 architecture
         required: true
         type: string
+    secrets:
+      REGISTRY_USERNAME:
+        description: Login to the official registry (publish mode only)
+        required: false
+      REGISTRY_ROBOT_TOKEN:
+        description: Token of the official registry (publish mode only)
+        required: false
+
+# No permissions are declared here on purpose: the jobs run with what the caller grants
+# (ci: contents read + packages write, publish: contents read only). Declaring "packages: write"
+# here would force publish to grant it too, otherwise the whole run is refused at startup.
 
 defaults:
   run:
@@ -69,13 +80,16 @@ jobs:
       ### The publish and periodic rebuilds are based on the latest stable github release tag
       - name: Checkout latest Github Release tag (${{ inputs.git_latest_release_tag }}) ⚡️
         if: inputs.publish_to_registry == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.git_latest_release_tag }}
+          persist-credentials: false
 
       - name: Checkout Repo ⚡️
         if: inputs.publish_to_registry == 'false'
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free up disk space 📦
         if: env.ACT != 'true'
@@ -95,12 +109,9 @@ jobs:
       - name: Setup dev env patchs 📦
         uses: ./.github/actions/install-okdp-extension
 
-      - name: Expose git commit sha as env variable
-        uses: rlespinasse/git-commit-data-action@v1.5.0
-
       - name: Login to the CI registry 🔐
         if: inputs.publish_to_registry == 'false'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ inputs.ci_registry }}
           username: ${{ github.actor }}
@@ -108,7 +119,7 @@ jobs:
 
       - name: Login into official registry 🔐
         if: inputs.publish_to_registry == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ inputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
@@ -116,16 +127,20 @@ jobs:
 
       - name: Set CI Github container registry namespace
         if: inputs.publish_to_registry == 'false'
+        env:
+          CI_REGISTRY: ${{ inputs.ci_registry }}
         run:  |
-          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}" >> $GITHUB_ENV
-          echo "REGISTRY=${{ inputs.ci_registry }}" >> $GITHUB_ENV
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}" >> "$GITHUB_ENV"
+          echo "REGISTRY=$CI_REGISTRY" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Set official publish container registry namespace
         if: inputs.publish_to_registry == 'true'
+        env:
+          OFFICIAL_REGISTRY: ${{ inputs.registry }}
         run:  |
-          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}/jupyter" >> $GITHUB_ENV
-          echo "REGISTRY=${{ inputs.registry }}" >> $GITHUB_ENV
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}/jupyter" >> "$GITHUB_ENV"
+          echo "REGISTRY=$OFFICIAL_REGISTRY" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Merge ${{ inputs.platform_amd64 }} and ${{ inputs.platform_arm64 }} image tags
@@ -139,33 +154,48 @@ jobs:
 
       - name: Push to ci registry (${{ inputs.ci_registry }}) 📤
         if: inputs.publish_to_registry == 'false'
+        env:
+          IMAGE_TAGS: ${{ steps.merge-tags.outputs.image_tags }}
+          PLATFORM_AMD64: ${{ inputs.platform_amd64 }}
+          PLATFORM_ARM64: ${{ inputs.platform_arm64 }}
         run: |
-          for tag in ${{ steps.merge-tags.outputs.image_tags }}
+          # Not quoted on purpose: whitespace separated list
+          for tag in $IMAGE_TAGS
           do
-            docker push ${tag}-${{ inputs.platform_amd64 }}
-            docker push ${tag}-${{ inputs.platform_arm64 }}
+            docker push "$tag-$PLATFORM_AMD64"
+            docker push "$tag-$PLATFORM_ARM64"
           done
         shell: bash
 
       - name: Push to public registry (${{ inputs.registry }}) 📤
         if: inputs.publish_to_registry == 'true'
+        env:
+          IMAGE_TAGS: ${{ steps.merge-tags.outputs.image_tags }}
+          PLATFORM_AMD64: ${{ inputs.platform_amd64 }}
+          PLATFORM_ARM64: ${{ inputs.platform_arm64 }}
         run: |
-          for tag in ${{ steps.merge-tags.outputs.image_tags }}
+          # Not quoted on purpose: whitespace separated list
+          for tag in $IMAGE_TAGS
           do
-            docker push ${tag}-${{ inputs.platform_amd64 }}
-            docker push ${tag}-${{ inputs.platform_arm64 }}
+            docker push "$tag-$PLATFORM_AMD64"
+            docker push "$tag-$PLATFORM_ARM64"
           done
         shell: bash
 
       - name: Create multi-arch (${{ inputs.platform_amd64 }}/${{ inputs.platform_arm64 }}) image for ${{ inputs.image }} 📤
+        env:
+          IMAGE_TAGS: ${{ steps.merge-tags.outputs.image_tags }}
+          PLATFORM_AMD64: ${{ inputs.platform_amd64 }}
+          PLATFORM_ARM64: ${{ inputs.platform_arm64 }}
         run: |
-          # The tags are already in the form: $REGISTRY/$OWNER/${{ inputs.image }}
-          for tag in ${{ steps.merge-tags.outputs.image_tags }}
+          # The tags are already in the form: $REGISTRY/$OWNER/<image>:<tag>
+          # Not quoted on purpose: whitespace separated list
+          for tag in $IMAGE_TAGS
           do
             echo "Creating multi-arch manifest for $tag ..."
-            docker manifest create $tag $tag-${{ inputs.platform_amd64 }} $tag-${{ inputs.platform_arm64 }}
+            docker manifest create "$tag" "$tag-$PLATFORM_AMD64" "$tag-$PLATFORM_ARM64"
             echo "Pushing multi-arch manifest $tag ..."
-            docker manifest push $tag
+            docker manifest push "$tag"
           done
         shell: bash
 

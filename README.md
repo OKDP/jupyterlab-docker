@@ -205,9 +205,15 @@ Official images are published to [`quay.io/okdp/jupyter`](https://quay.io/organi
 ```sh
 act --container-architecture linux/amd64 \
     -W .github/workflows/ci.yml \
+    -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
+    -P ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04 \
+    -s GITHUB_TOKEN= \
     --env ACT_SKIP_TESTS=<true|false> \
     --rm
 ```
+
+The two `-P` options are required because `act` has no default image for these runner labels and skips the jobs without failing.
+With the empty `GITHUB_TOKEN`, the matrix job passes, then the first build jobs fail at "Login to the CI registry" because the password is empty.
 
 (use `--container-architecture linux/amd64` on Apple Silicon (M1/M2/M3) Macs.)
 

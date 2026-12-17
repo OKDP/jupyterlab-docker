@@ -24,15 +24,15 @@ on:
     branches:
       - main
 
-permissions:
-  contents: write
-  pull-requests: write
+# Each job declares what it needs
+permissions: {}
 
 # https://docs.github.com/en/actions/using-jobs/using-concurrency
 concurrency:
-  # Only cancel in-progress jobs or runs for the current workflow - matches against branch & tags
+  # Never interrupt a release half way: a new run waits for the one in progress.
+  # github.ref is the base branch for a merged pull request: all the merges share the same group.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -40,7 +40,10 @@ defaults:
 
 jobs:
   release-please:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release, its tag and the release branch
+      pull-requests: write # create, update and label the release pull request
     outputs:
       release_created: ${{ steps.release-please.outputs.release_created }}
       tag_name: ${{ steps.release-please.outputs.tag_name }}
@@ -48,24 +51,22 @@ jobs:
     # The pull request should come from the same repo (github_token from the fork does not have write permissions)
     if: github.repository_owner == 'OKDP' && github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: google-github-actions/release-please-action@v4
+      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         id: release-please
 
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [release-please]
     if: needs.release-please.outputs.release_created == 'true'
     permissions:
-      contents: write
-      actions: write
-      packages: write
+      actions: write # start publish.yml
     steps:
       - name: "Publish images to official registry"
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           GH_DEBUG: api
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          gh workflow run publish.yml
+          gh workflow run publish.yml --ref "$DEFAULT_BRANCH"
         shell: bash
-      

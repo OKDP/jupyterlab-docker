@@ -31,7 +31,7 @@ on:
         description: Wheter to push to the registry
         required: false
         type: string
-        default: false
+        default: "false"
       ci_registry:
         description: The registry used to push ci images
         required: false
@@ -59,6 +59,17 @@ on:
         description: Image platform (x86_64 or aarch64)
         required: true
         type: string
+    secrets:
+      REGISTRY_USERNAME:
+        description: Login to the official registry (publish mode only)
+        required: false
+      REGISTRY_ROBOT_TOKEN:
+        description: Token of the official registry (publish mode only)
+        required: false
+
+# No permissions are declared here on purpose: the jobs run with what the caller grants
+# (ci: contents read + packages write, publish: contents read only). Declaring "packages: write"
+# here would force publish to grant it too, otherwise the whole run is refused at startup.
 
 defaults:
   run:
@@ -73,13 +84,16 @@ jobs:
       ### The publish and periodic rebuilds are based on the latest stable github release tag
       - name: Checkout latest Github Release tag (${{ inputs.git_latest_release_tag }}) ⚡️
         if: inputs.publish_to_registry == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.git_latest_release_tag }}
+          persist-credentials: false
 
       - name: Checkout Repo ⚡️
         if: inputs.publish_to_registry == 'false'
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free up disk space 📦
         if: env.ACT != 'true'
@@ -101,7 +115,7 @@ jobs:
 
       - name: Login to the CI registry 🔐
         if: inputs.publish_to_registry == 'false'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ inputs.ci_registry }}
           username: ${{ github.actor }}
@@ -109,7 +123,7 @@ jobs:
 
       - name: Login into official registry 🔐
         if: inputs.publish_to_registry == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ inputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
@@ -117,42 +131,55 @@ jobs:
 
       - name: Set CI Github container registry namespace
         if: inputs.publish_to_registry == 'false'
+        env:
+          CI_REGISTRY: ${{ inputs.ci_registry }}
         run:  |
-          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}" >> $GITHUB_ENV
-          echo "REGISTRY=${{ inputs.ci_registry }}" >> $GITHUB_ENV
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}" >> "$GITHUB_ENV"
+          echo "REGISTRY=$CI_REGISTRY" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Set official publish container registry namespace
         if: inputs.publish_to_registry == 'true'
+        env:
+          OFFICIAL_REGISTRY: ${{ inputs.registry }}
         run:  |
-          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}/jupyter" >> $GITHUB_ENV
-          echo "REGISTRY=${{ inputs.registry }}" >> $GITHUB_ENV
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER@L}/jupyter" >> "$GITHUB_ENV"
+          echo "REGISTRY=$OFFICIAL_REGISTRY" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Pull parent image 📥
         if: inputs.parent-image != ''
-        run: docker pull $REGISTRY/$OWNER/${{ inputs.parent-image }}-${{ inputs.platform }}
+        env:
+          PARENT_IMAGE: ${{ inputs.parent-image }}
+          PLATFORM: ${{ inputs.platform }}
+        run: docker pull "$REGISTRY/$OWNER/$PARENT_IMAGE-$PLATFORM"
         shell: bash
         
       - name: Prepare image build (build-args) 📦
+        env:
+          IMAGE: ${{ inputs.image }}
+          IMAGE_BUILD_ARGS: ${{ inputs.build-args }}
+          PARENT_IMAGE: ${{ inputs.parent-image }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
-          for build_arg in ${{ inputs.build-args }}
+          # Not quoted on purpose: whitespace separated list
+          for build_arg in $IMAGE_BUILD_ARGS
           do
             BUILD_ARGS+="--build-arg $build_arg "
           done
-          if [[ "${{ inputs.parent-image }}" ]]
+          if [[ "$PARENT_IMAGE" ]]
           then
-            BUILD_ARGS+="--build-arg BASE_IMAGE=$REGISTRY/$OWNER/${{ inputs.parent-image }}-${{ inputs.platform }} "
+            BUILD_ARGS+="--build-arg BASE_IMAGE=$REGISTRY/$OWNER/$PARENT_IMAGE-$PLATFORM "
           fi
-          echo "BUILD_ARGS=$BUILD_ARGS" >> $GITHUB_ENV
+          echo "BUILD_ARGS=$BUILD_ARGS" >> "$GITHUB_ENV"
           # The short image name is necessary to run the tests (not pushed, local to jobs only)
-          echo "SHORT_IMAGE_NAME=${{ inputs.image }}" | awk -F: '{print $1}' >> $GITHUB_ENV
+          echo "SHORT_IMAGE_NAME=$IMAGE" | awk -F: '{print $1}' >> "$GITHUB_ENV"
         shell: bash
 
       - name: Patch PySpark Dockerfile to be compatible with java +11 📦
         if: contains(inputs.image, 'pyspark-notebook:') && contains(inputs.build-args, 'spark_version=3.2.') && ! contains(inputs.build-args, 'openjdk_version=8')
         run: |
-          cat pyspark-notebook/Dockerfile.spark3.2.x >> docker-stacks/images/$SHORT_IMAGE_NAME/Dockerfile
+          cat pyspark-notebook/Dockerfile.spark3.2.x >> "docker-stacks/images/$SHORT_IMAGE_NAME/Dockerfile"
         working-directory: ./
         shell: bash
 
@@ -160,13 +187,17 @@ jobs:
         run: |
           if test -f "$SHORT_IMAGE_NAME/Dockerfile"
           then
-            cat $SHORT_IMAGE_NAME/Dockerfile >> docker-stacks/images/$SHORT_IMAGE_NAME/Dockerfile
-            cd $SHORT_IMAGE_NAME
-            cp $(ls | grep -v Dockerfile) ../docker-stacks/images/$SHORT_IMAGE_NAME/
+            cat "$SHORT_IMAGE_NAME/Dockerfile" >> "docker-stacks/images/$SHORT_IMAGE_NAME/Dockerfile"
+            cd "$SHORT_IMAGE_NAME"
+            for file in *
+            do
+              [[ "$file" == *Dockerfile* ]] || cp "$file" "../docker-stacks/images/$SHORT_IMAGE_NAME/"
+            done
           fi
         working-directory: ./
         shell: bash
 
+#      # Needs "contents: write" to upload the release asset: ci no longer grants it
 #      - name: Download Spark distribution into Github release (spark-tarballs) ⬇️
 #        if: ${{ env.ACT != 'true' && contains(inputs.image, 'pyspark-notebook') }}
 #        uses: ./.github/actions/download-spark
@@ -175,15 +206,22 @@ jobs:
 #          github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build image 🛠
+        # The dependency resolution of scipy-notebook sometimes hangs until the 6 hours job limit.
+        # A step timeout is a failure (not a cancellation), so publish can re-run it automatically.
+        timeout-minutes: 120
         run: |
-          docker buildx build --platform=linux/${{ inputs.platform }} --rm --force-rm --tag $REGISTRY/$OWNER/${{ inputs.image }}-${{ inputs.platform }} \
-            --tag $REGISTRY/$OWNER/$SHORT_IMAGE_NAME:latest images/$SHORT_IMAGE_NAME/ \
+          # BUILD_ARGS is a list of "--build-arg KEY=VALUE" separated by spaces
+          read -r -a build_args <<< "$BUILD_ARGS"
+          docker buildx build --platform="linux/$PLATFORM" --rm --force-rm --tag "$REGISTRY/$OWNER/$IMAGE-$PLATFORM" \
+            --tag "$REGISTRY/$OWNER/$SHORT_IMAGE_NAME:latest" "images/$SHORT_IMAGE_NAME/" \
             --output=type=docker --sbom=false --provenance=false \
-            --build-arg REGISTRY=$REGISTRY \
-            --build-arg OWNER=$OWNER $BUILD_ARGS \
-            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --build-arg "REGISTRY=$REGISTRY" \
+            --build-arg "OWNER=$OWNER" "${build_args[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=$SHORT_IMAGE_NAME"
         env:
+          IMAGE: ${{ inputs.image }}
+          PLATFORM: ${{ inputs.platform }}
           DOCKER_BUILDKIT: 1
           # Full logs for CI build
           BUILDKIT_PROGRESS: plain
@@ -193,18 +231,28 @@ jobs:
       - name: Run tests ✅
         # Skip tests when running with ACT
         if: inputs.publish_to_registry == 'false' && env.ACT_SKIP_TESTS == ''
+        env:
+          CI_REGISTRY: ${{ inputs.ci_registry }}
         run: |
-           python3 -m tests.run_tests --image $SHORT_IMAGE_NAME --registry ${{ inputs.ci_registry }} --owner $OWNER
+           python3 -m tests.run_tests --image "$SHORT_IMAGE_NAME" --registry "$CI_REGISTRY" --owner "$OWNER"
         shell: bash
 
       - name: Push to ci registry (${{ inputs.ci_registry }}) 📤
         if: inputs.publish_to_registry == 'false'
+        env:
+          CI_REGISTRY: ${{ inputs.ci_registry }}
+          IMAGE: ${{ inputs.image }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
-           docker push ${{ inputs.ci_registry }}/$OWNER/${{ inputs.image }}-${{ inputs.platform }}
+           docker push "$CI_REGISTRY/$OWNER/$IMAGE-$PLATFORM"
         shell: bash
 
       - name: Push to public registry (${{ inputs.registry }}) 📤
         if: inputs.publish_to_registry == 'true'
+        env:
+          OFFICIAL_REGISTRY: ${{ inputs.registry }}
+          IMAGE: ${{ inputs.image }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
-           docker push ${{ inputs.registry }}/$OWNER/${{ inputs.image }}-${{ inputs.platform }}
+           docker push "$OFFICIAL_REGISTRY/$OWNER/$IMAGE-$PLATFORM"
         shell: bash

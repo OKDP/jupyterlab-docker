@@ -25,18 +25,20 @@ on:
         required: true
       workflow_sha:
         required: true
+
+permissions: {}
+
 jobs:
   rerun:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      actions: write
-      packages: write
+      actions: write # re-run the failed jobs
     steps:
       - name: Re-run workflow ${{ inputs.workflow_name }}-${{ inputs.run_id }}
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           GH_DEBUG: api
+          RUN_ID: ${{ inputs.run_id }}
         run: |
-           gh run rerun ${{ inputs.run_id }} --failed
+           gh run rerun "$RUN_ID" --failed

@@ -34,54 +34,54 @@ on:
 
 # https://docs.github.com/en/actions/using-jobs/using-concurrency
 concurrency:
-  # Only cancel in-progress jobs or runs for the current workflow - matches against branch & tags
+  # Never interrupt a publication half way: a new run waits for the one in progress.
+  # The release tag is read when the run starts, so a waiting run always publishes the latest release.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
     working-directory: ./docker-stacks
     
-permissions:
-  packages: write
+# Each job declares what it needs. The templates called below receive the permissions of the calling job.
+# The official registry uses its own credentials: "packages: write" is not needed.
+permissions: {}
 
 jobs:
 
   latest-github-release:
     if: github.repository_owner == 'OKDP'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       tag_name: ${{ steps.git-release-tag.outputs.tag_name }}
     steps:
-      - name: Checkout Repo ⚡️
-        uses: actions/checkout@v5
-
       - name: Get latest GitHub Release tag name 📥
         id: git-release-tag
-        uses: InsonusK/get-latest-release@v1.0.1
-        with:
-          myToken: ${{ github.token }}
-          exclude_types: "draft"
-          view_top: 1
-      
-      - name: Info - Found latest release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-            echo "id: ${{ steps.git-release-tag.outputs.id }}"
-            echo "name: ${{ steps.git-release-tag.outputs.name }}"
-            echo "tag_name: ${{ steps.git-release-tag.outputs.tag_name }}"
-            echo "created_at: ${{ steps.git-release-tag.outputs.created_at }}"
-            echo "draft: ${{ steps.git-release-tag.outputs.draft }}"
-            echo "prerelease: ${{ steps.git-release-tag.outputs.prerelease }}"
+          # This endpoint never returns drafts or pre-releases
+          tag_name=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+          echo "Found latest release tag: $tag_name"
+          echo "tag_name=$tag_name" >> "$GITHUB_OUTPUT"
+        # No checkout in this job: ./docker-stacks does not exist
+        working-directory: ./
         shell: bash
 
   spark-version-matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       spark: ${{ steps.set-matrix.outputs.spark }}
       python: ${{ steps.set-matrix.outputs.python }}
     steps:
       - name: Checkout Repo ⚡️
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       
       - name: Patch create a build environment
         uses: ./.github/actions/patch-create-dev-env
@@ -102,17 +102,16 @@ jobs:
         working-directory: ./.build
         shell: bash
 
-      - name: Get current branch 📦
-        id: branch
-        uses: tj-actions/branch-names@v8
-    
       - name: Build version compatibility matrix  🛠
         id: set-matrix
+        env:
+          # Source branch of the pull request, otherwise the branch or tag which triggered the run
+          GIT_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
             python3 -m okdp.extension.matrix.version_compatibility_matrix \
             --versions-matrix-path ../.build/.versions.yml \
-            --git-branch ${{ steps.branch.outputs.current_branch || steps.branch.outputs.tag}} >> $GITHUB_OUTPUT
-            cat $GITHUB_OUTPUT
+            --git-branch "$GIT_BRANCH" >> "$GITHUB_OUTPUT"
+            cat "$GITHUB_OUTPUT"
         shell: bash
 
   publish-base:
@@ -121,6 +120,8 @@ jobs:
     strategy:
       matrix:
         python: ${{ fromJson(needs.spark-version-matrix.outputs.python) }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/build-base-images-template.yml
     with:
       python_version: ${{ matrix.python.python_version }}
@@ -128,7 +129,9 @@ jobs:
       publish_to_registry: "true"
       registry: ${{ vars.REGISTRY || 'quay.io' }}
       git_latest_release_tag: ${{ needs.latest-github-release.outputs.tag_name }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
     needs: [latest-github-release,spark-version-matrix]
 
   publish-datascience:
@@ -138,13 +141,17 @@ jobs:
       fail-fast: false
       matrix:
         python: ${{ fromJson(needs.spark-version-matrix.outputs.python) }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/build-datascience-images-template.yml
     with:
       python_dev_tag: ${{ matrix.python.python_dev_tag }}
       publish_to_registry: "true"
       registry: ${{ vars.REGISTRY || 'quay.io' }}
       git_latest_release_tag: ${{ needs.latest-github-release.outputs.tag_name }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
     needs: [latest-github-release, spark-version-matrix, publish-base]
 
   publish-spark:
@@ -153,6 +160,8 @@ jobs:
       fail-fast: false
       matrix: 
         spark: ${{ fromJson(needs.spark-version-matrix.outputs.spark) }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/build-spark-images-template.yml
     with:
       spark_download_url: ${{ matrix.spark.spark_download_url }}
@@ -166,29 +175,30 @@ jobs:
       publish_to_registry: "true"
       registry: ${{ vars.REGISTRY || 'quay.io' }}
       git_latest_release_tag: ${{ needs.latest-github-release.outputs.tag_name }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
     needs: [latest-github-release, spark-version-matrix, publish-base]
 
   ## https://github.com/orgs/community/discussions/67654#discussioncomment-8038649
   partial-rerun-on-failure:
     # Allow re-run the main branch only
     if:  failure() && github.ref == 'refs/heads/main' && fromJSON(github.run_attempt) < 3
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      actions: write
-      packages: write
+      actions: write # start auto-rerun.yml
     steps:
       - name: "Re-run failed jobs"
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           GH_DEBUG: api
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          gh workflow run auto-rerun.yml \
-             -F run_id=${{ github.run_id }} \
-             -F workflow_name=${{ github.workflow }} \
-             -F workflow_sha=${{ github.workflow_sha }}
+          gh workflow run auto-rerun.yml --ref "$GITHUB_REF_NAME" \
+             -F run_id="$GITHUB_RUN_ID" \
+             -F workflow_name="$GITHUB_WORKFLOW" \
+             -F workflow_sha="$WORKFLOW_SHA"
         
         working-directory: ./
         shell: bash
