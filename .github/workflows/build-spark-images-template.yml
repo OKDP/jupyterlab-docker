@@ -65,6 +65,15 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      REGISTRY_USERNAME:
+        description: Login to the official registry (publish mode only)
+        required: false
+      REGISTRY_ROBOT_TOKEN:
+        description: Token of the official registry (publish mode only)
+        required: false
+
+# No permissions are declared here on purpose, see build-image-template.yml
 
 jobs:
   pyspark:
@@ -81,7 +90,9 @@ jobs:
         openjdk_version=${{ inputs.java_version }}
         scala_version=${{ inputs.scala_version }}
         hadoop_version=${{ inputs.hadoop_version }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
 
   all-spark:
     uses: ./.github/workflows/build-multi-arch-image-template.yml
@@ -91,6 +102,8 @@ jobs:
       registry: ${{ inputs.registry }}
       publish_to_registry: ${{ inputs.publish_to_registry }}
       git_latest_release_tag: ${{ inputs.git_latest_release_tag }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
     needs: [pyspark]
 

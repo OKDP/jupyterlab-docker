@@ -27,7 +27,7 @@ inputs:
     description: Target image platform for AMD64 architecture
     required: true
   platform_arm64:
-    description: Target image platform for AMD64 architecture
+    description: Target image platform for ARM64 architecture
     required: true
 outputs:
   short_image_name:
@@ -43,53 +43,78 @@ runs:
 
     - name: Prepare image push 📦
       id: prepare-image
+      env:
+        IMAGE: ${{ inputs.image }}
       run: |
-        short_name=$(echo "${{ inputs.image }}" | awk -F: '{print $1}')
+        short_name=$(echo "$IMAGE" | awk -F: '{print $1}')
         echo "Short image name: $short_name"
-        echo "short_image_name=$short_name" >> $GITHUB_OUTPUT
+        echo "short_image_name=$short_name" >> "$GITHUB_OUTPUT"
       shell: bash
 
     # Pull the images locally for the two architectures: amd64 and arm64
     # These images are already built and pushed separately by the appropriate github runners (amd64 and arm64)
     - name: Pull ${{ inputs.image }} image for ${{ inputs.platform_amd64 }} platform ⬇️
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REGISTRY: ${{ inputs.registry }}
+        PLATFORM: ${{ inputs.platform_amd64 }}
       run: |
-        docker pull --platform=linux/${{ inputs.platform_amd64 }} ${{ inputs.registry }}/$OWNER/${{ inputs.image }}-${{ inputs.platform_amd64 }}
+        docker pull --platform="linux/$PLATFORM" "$IMAGE_REGISTRY/$OWNER/$IMAGE-$PLATFORM"
       shell: bash
 
     - name: Pull ${{ inputs.image }} image for ${{ inputs.platform_arm64 }} platform ⬇️
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REGISTRY: ${{ inputs.registry }}
+        PLATFORM: ${{ inputs.platform_arm64 }}
       run: |
-        docker pull --platform=linux/${{ inputs.platform_arm64 }} ${{ inputs.registry }}/$OWNER/${{ inputs.image }}-${{ inputs.platform_arm64 }}
+        docker pull --platform="linux/$PLATFORM" "$IMAGE_REGISTRY/$OWNER/$IMAGE-$PLATFORM"
       shell: bash
 
     # Apply okdp tags to the AMD64 image.
     - name: Apply tags to ${{ inputs.image }} image and platform ${{ inputs.platform_amd64 }} 🏷
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REGISTRY: ${{ inputs.registry }}
+        PLATFORM: ${{ inputs.platform_amd64 }}
       run: |
-        python3 -m okdp.extension.tagging.apply_tags --image-name ${{ inputs.image }} \
-                --registry ${{ inputs.registry }} \
-                --owner $OWNER \
-                --platform ${{ inputs.platform_amd64 }}
+        python3 -m okdp.extension.tagging.apply_tags --image-name "$IMAGE" \
+                --registry "$IMAGE_REGISTRY" \
+                --owner "$OWNER" \
+                --platform "$PLATFORM"
       shell: bash
 
     # Extract the list of base image tags (without the architecture suffix) from the locally pulled AMD64 images.
     - name: Fetch all tags for ${{ inputs.image }} image and platform ${{ inputs.platform_amd64 }} 🏷
       id: fetch-tags
+      env:
+        IMAGE_REGISTRY: ${{ inputs.registry }}
+        PLATFORM_AMD64: ${{ inputs.platform_amd64 }}
+        PLATFORM_ARM64: ${{ inputs.platform_arm64 }}
+        SHORT_IMAGE: ${{ steps.prepare-image.outputs.short_image_name }}
       run: |
-        tags=$(docker images ${{ inputs.registry }}/$OWNER/${{ steps.prepare-image.outputs.short_image_name }} \
+        tags=$(docker images "$IMAGE_REGISTRY/$OWNER/$SHORT_IMAGE" \
           --format "{{.Repository}}:{{.Tag}}" \
-          | grep -v -- "-${{ inputs.platform_arm64 }}$" \
-          | sed "s/-${{ inputs.platform_amd64 }}$//" \
+          | grep -v -- "-${PLATFORM_ARM64}$" \
+          | sed "s/-${PLATFORM_AMD64}$//" \
           | tr '\n' ' ')
         echo "Found image tags: $tags"
-        echo "image_tags=$tags" >> $GITHUB_OUTPUT
+        echo "image_tags=$tags" >> "$GITHUB_OUTPUT"
       shell: bash
 
     # Apply the previously extracted base tags to the ARM64 image by adding the correct architecture suffix.
     # This ensures that every ARM64 image receives the same tag set as the AMD64 images.
     - name: Apply tags to ${{ inputs.image }} image and platform ${{ inputs.platform_arm64 }} 🏷
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REGISTRY: ${{ inputs.registry }}
+        IMAGE_TAGS: ${{ steps.fetch-tags.outputs.image_tags }}
+        PLATFORM: ${{ inputs.platform_arm64 }}
       run: |
-        for tag in ${{ steps.fetch-tags.outputs.image_tags }}
+        # Not quoted on purpose: whitespace separated list
+        for tag in $IMAGE_TAGS
         do
-          docker tag ${{ inputs.registry }}/$OWNER/${{ inputs.image }}-${{ inputs.platform_arm64 }} ${tag}-${{ inputs.platform_arm64 }}
+          docker tag "$IMAGE_REGISTRY/$OWNER/$IMAGE-$PLATFORM" "$tag-$PLATFORM"
         done
       shell: bash
 

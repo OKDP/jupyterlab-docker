@@ -24,9 +24,9 @@ runs:
   using: composite
   steps:
     - name: Set Up Python 🐍
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: 3.12
+        python-version: "3.12"
 
     - name: Install Dev Dependencies 📦
       run: |
@@ -40,7 +40,7 @@ runs:
     # https://github.com/actions/runner-images/issues/11766
     - name: Set Up Docker 🐳
       if: env.ACT != 'true'
-      uses: docker/setup-docker-action@efe9e3891a4f7307e689f2100b33a155b900a608 # v4.5.0
+      uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
       with:
         set-host: true
         

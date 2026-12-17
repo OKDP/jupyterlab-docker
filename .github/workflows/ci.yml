@@ -87,20 +87,23 @@ defaults:
   run:
     working-directory: ./docker-stacks
     
-permissions:
-  contents: write
-  packages: write
+# Each job declares what it needs. The templates called below receive the permissions of the calling job.
+permissions: {}
 
 jobs:
 
   spark-version-matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       spark: ${{ steps.set-matrix.outputs.spark }}
       python: ${{ steps.set-matrix.outputs.python }}
     steps:
       - name: Checkout Repo ⚡️
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       
       - name: Patch create a build environment
         uses: ./.github/actions/patch-create-dev-env
@@ -121,17 +124,16 @@ jobs:
         working-directory: ./.build
         shell: bash
 
-      - name: Get current branch 📦
-        id: branch
-        uses: tj-actions/branch-names@v8
-    
       - name: Build version compatibility matrix  🛠
         id: set-matrix
+        env:
+          # Source branch of the pull request, otherwise the branch or tag which triggered the run
+          GIT_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
             python3 -m okdp.extension.matrix.version_compatibility_matrix \
             --versions-matrix-path ../.build/.versions.yml \
-            --git-branch ${{ steps.branch.outputs.current_branch || steps.branch.outputs.tag}} >> $GITHUB_OUTPUT
-            cat $GITHUB_OUTPUT
+            --git-branch "$GIT_BRANCH" >> "$GITHUB_OUTPUT"
+            cat "$GITHUB_OUTPUT"
         shell: bash
 
   build-base:
@@ -139,6 +141,9 @@ jobs:
     strategy:
       matrix:
         python: ${{ fromJson(needs.spark-version-matrix.outputs.python) }}
+    permissions:
+      contents: read
+      packages: write # push the CI images to ghcr.io
     uses: ./.github/workflows/build-base-images-template.yml
     with:
       python_version: ${{ matrix.python.python_version }}
@@ -151,6 +156,9 @@ jobs:
       fail-fast: false
       matrix:
         python: ${{ fromJson(needs.spark-version-matrix.outputs.python) }}
+    permissions:
+      contents: read
+      packages: write # push the CI images to ghcr.io
     uses: ./.github/workflows/build-datascience-images-template.yml
     with:
       python_dev_tag: ${{ matrix.python.python_dev_tag }}
@@ -162,6 +170,9 @@ jobs:
       fail-fast: false
       matrix: 
         spark: ${{ fromJson(needs.spark-version-matrix.outputs.spark) }}
+    permissions:
+      contents: read
+      packages: write # push the CI images to ghcr.io
     uses: ./.github/workflows/build-spark-images-template.yml
     with:
       spark_download_url: ${{ matrix.spark.spark_download_url }}

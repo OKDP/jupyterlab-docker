@@ -31,7 +31,7 @@ on:
         description: Whether to push to the registry
         required: false
         type: string
-        default: false
+        default: "false"
       ci_registry:
         description: The registry used to push ci images
         required: false
@@ -51,6 +51,15 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      REGISTRY_USERNAME:
+        description: Login to the official registry (publish mode only)
+        required: false
+      REGISTRY_ROBOT_TOKEN:
+        description: Token of the official registry (publish mode only)
+        required: false
+
+# No permissions are declared here on purpose, see build-image-template.yml
 
 jobs:
   build-multi-arch-image:
@@ -73,7 +82,9 @@ jobs:
       platform: ${{ matrix.platform }}
       runs-on: ${{ matrix.runs-on }}
       build-args: ${{ inputs.build-args }}
-    secrets: inherit
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
 
   push-multi-arch-image:
     uses: ./.github/workflows/push-image-template.yml
@@ -84,7 +95,9 @@ jobs:
       git_latest_release_tag: ${{ inputs.git_latest_release_tag }}
       platform_amd64: amd64
       platform_arm64: arm64
-      runs-on: ubuntu-latest
-    secrets: inherit
+      runs-on: ubuntu-24.04
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
     needs: [build-multi-arch-image]
 
